@@ -83,10 +83,7 @@ class Panel(ScreenPanel):
             self.langs[lang] = {
                 "name": name,
                 "type": "button",
-                # add_option calls this with the display name, change_language needs the code
-                "callback": lambda widget, _name, lang=lang: self._screen.change_language(
-                    widget, lang
-                ),
+                "callback": lambda w, _name, code=lang: self._screen.change_language(w, code),
             }
             self.add_option("lang", self.langs, lang, self.langs[lang])
 

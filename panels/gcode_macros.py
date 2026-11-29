@@ -126,7 +126,7 @@ class Panel(ScreenPanel):
                     self.macros[macro]["params"].update({result["param"]: entry})
 
         for param in self.macros[macro]["params"]:
-            labels.add(Gtk.Label(param))
+            labels.add(Gtk.Label(label=param))
             self.macros[macro]["params"][param].connect("touch-event", self.show_keyboard)
             self.macros[macro]["params"][param].connect("button-press-event", self.show_keyboard)
             self.macros[macro]["params"][param].connect(
@@ -177,6 +177,7 @@ class Panel(ScreenPanel):
             self.sort_btn.set_image(self._gtk.Image("arrow-up", self._gtk.img_scale * self.bts))
         self.sort_btn.show()
 
+        self.macros_dirty = True
         GLib.idle_add(self.reload_macros)
 
     def reload_macros(self):
@@ -185,11 +186,22 @@ class Panel(ScreenPanel):
 
         self.macros_dirty = False
 
+        # The rebuild creates fresh, empty entries; keep what the user typed so
+        # re-sorting doesn't silently drop parameter values.
+        saved = {
+            macro: {param: entry.get_text() for param, entry in data["params"].items()}
+            for macro, data in self.macros.items()
+        }
         self.labels["macros"].remove_column(0)
         self.macros = {}
         self.options = {}
         self.labels["options"].remove_column(0)
         self.load_gcode_macros()
+        for macro, params in saved.items():
+            for param, text in params.items():
+                entry = self.macros.get(macro, {}).get("params", {}).get(param)
+                if entry is not None and text:
+                    entry.set_text(text)
         return False
 
     def load_gcode_macros(self):
