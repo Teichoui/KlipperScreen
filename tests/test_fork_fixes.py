@@ -80,6 +80,22 @@ class FormatTimeTests(unittest.TestCase):
         self.assertNotIn("seconds", ScreenPanel.format_time(1.0))
 
 
+class BedMeshPositionTests(unittest.TestCase):
+    def test_default_profile_is_counted_once(self):
+        import builtins
+
+        builtins.__dict__.setdefault("_", lambda s: s)
+        from panels.bed_mesh import Panel
+
+        panel = Panel.__new__(Panel)
+        panel.profiles = {"": {}, "default": {}, "a": {}, "z": {}}
+        # Rows: "" (0), default (1), a (2), z (3)
+        self.assertEqual(panel._get_position(""), 0)
+        self.assertEqual(panel._get_position("default"), 1)
+        self.assertEqual(panel._get_position("a"), 2)
+        self.assertEqual(panel._get_position("z"), 3)
+
+
 class GtkThreadCancelTests(unittest.TestCase):
     def test_cancelled_future_skips_callback_without_error(self):
         import threading

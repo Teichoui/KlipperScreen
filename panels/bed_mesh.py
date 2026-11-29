@@ -259,7 +259,9 @@ class Panel(ScreenPanel):
     def _get_position(self, profile):
         if profile == "":
             return 0
-        real = [p for p in self.profiles if p]
+        # "default" is placed first below; leaving it in `real` too would count
+        # it twice and shift every later row position by one.
+        real = [p for p in self.profiles if p and p != "default"]
         ordered = (["default"] if "default" in self.profiles else []) + sorted(real)
         return ordered.index(profile) + 1
 
