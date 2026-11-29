@@ -176,7 +176,9 @@ class ScreenPanel:
         minutes = seconds // 60
         m_unit = ngettext("minute", "minutes", int(minutes))
         seconds %= 60
-        s_unit = ngettext("second", "seconds", int(seconds))
+        # Pick the unit from the count that is actually displayed (:2.0f rounds),
+        # so 1.9 shows "2 seconds", not "2 second".
+        s_unit = ngettext("second", "seconds", round(seconds))
         return (
             f"{f'{days:2.0f}{spc}{d_unit}{spc}' if days > 0 else ''}"
             f"{f'{hours:2.0f}{spc}{h_unit}{spc}' if hours > 0 else ''}"

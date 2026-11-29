@@ -194,11 +194,13 @@ class Panel(ScreenPanel):
             logging.info(f"network panel: get_interfaces -> {self.network_interfaces}")
             self.network_devices = await self.sdbus_nm.get_all_network_devices()
             logging.info(f"network panel: get_all_network_devices -> {self.network_devices}")
+
+            # Resolve the wireless device before choosing the interface, so the
+            # default prefers the usable wlan0 over an unmanaged p2p0.
+            wifi_ready = await self.sdbus_nm.initialize()
+
             self.interface = await self.sdbus_nm.get_primary_interface()
             logging.info(f"network panel: get_primary_interface -> {self.interface}")
-
-            # Resolve the wireless device up front.
-            wifi_ready = await self.sdbus_nm.initialize()
 
             await self._g(self._build_interface_selector)
             await self.update_ip_label(self.interface)
@@ -242,8 +244,23 @@ class Panel(ScreenPanel):
                 await self._g(self.labels["networkinfo"].show_all)
 
             await self._g(self.content.show_all)
+            # Initial data is loaded above; just arm the periodic refresh so
+            # later IP / WiFi-list changes show up without re-opening the panel.
+            await self._g(self._arm_refresh_timer)
         except Exception:
             logging.exception("network panel: _async_init failed")
+
+    def _arm_refresh_timer(self):
+        """Start the periodic refresh without an extra immediate update."""
+        if self._destroyed or self.sdbus_nm is None or self.update_timeout is not None:
+            return
+        selected_dev = next(
+            (d for d in self.network_devices if d["interface"] == self.interface), None
+        )
+        if selected_dev and selected_dev["type"] == enums.DeviceType.WIFI:
+            self.update_timeout = GLib.timeout_add_seconds(5, self.update_all_networks)
+        elif self.interface is not None:
+            self.update_timeout = GLib.timeout_add_seconds(5, self._periodic_wired)
 
     def _build_interface_selector(self):
         if len(self.network_devices) <= 1:
@@ -307,11 +324,13 @@ class Panel(ScreenPanel):
         name = Gtk.Label(
             hexpand=True, halign=Gtk.Align.START, wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR
         )
+        # Escape for markup only; `ssid` itself is still used for lookups/D-Bus.
+        shown = GLib.markup_escape_text(ssid)
         if connected_bssid is not None and bssid == connected_bssid:
-            ssid += " (" + _("Connected") + ")"
-            name.set_markup(f"<big><b>{ssid}</b></big>")
+            shown += " (" + _("Connected") + ")"
+            name.set_markup(f"<big><b>{shown}</b></big>")
         else:
-            name.set_markup(f"<b>{ssid}</b>")
+            name.set_markup(f"<b>{shown}</b>")
         if net["known"]:
             buttons.add(delete)
         buttons.add(connect)
@@ -394,6 +413,12 @@ class Panel(ScreenPanel):
             for child in self.scroll.get_children():
                 await self._g(self.scroll.remove, child)
             await self._g(self.scroll.add, self.network_list)
+            # Drop rows from the previously selected adapter so they can't be
+            # used against this one; the rescan below repopulates the list.
+            for child in self.network_list.get_children():
+                await self._g(self.network_list.remove, child)
+            self.network_rows.clear()
+            self.networks.clear()
             await self._g(self.network_list.show_all)
             self.schedule(self._async_rescan_and_load())
         else:
@@ -430,7 +455,9 @@ class Panel(ScreenPanel):
             return
         label = Gtk.Label(wrap=True, vexpand=True)
         label.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
-        label.set_markup(_("Do you want to forget or disconnect %s?") % ssid)
+        label.set_markup(
+            _("Do you want to forget or disconnect %s?") % GLib.markup_escape_text(ssid)
+        )
         buttons = [
             {"name": _("Forget"), "response": Gtk.ResponseType.OK, "style": "dialog-warning"},
             {"name": _("Cancel"), "response": Gtk.ResponseType.CANCEL, "style": "dialog-error"},
@@ -448,7 +475,7 @@ class Panel(ScreenPanel):
 
     def confirm_removal(self, dialog, response_id, ssid):
         self._gtk.remove_dialog(dialog)
-        if response_id == Gtk.ResponseType.CANCEL:
+        if response_id in (Gtk.ResponseType.CANCEL, Gtk.ResponseType.DELETE_EVENT):
             return
         if response_id == Gtk.ResponseType.OK:
             self.schedule(self._async_remove_network(ssid))
@@ -495,9 +522,8 @@ class Panel(ScreenPanel):
             self.connect_network(widget, ssid, showadd=False)
 
     def get_dropdown_value(self, dropdown, default=None):
-        tree_iter = dropdown.get_active_iter()
-        model = dropdown.get_model()
-        result = model[tree_iter][0]
+        # The option ID (e.g. "peap"), not the display label ("PEAP").
+        result = dropdown.get_active_id()
         return result if result != "disabled" else None
 
     def back(self):
@@ -621,6 +647,8 @@ class Panel(ScreenPanel):
         self.labels["network_identity"].connect("button-press-event", self._screen.show_keyboard)
 
         self.labels["network_psk"] = Gtk.Entry(hexpand=True)
+        # Don't show WiFi passwords / Enterprise credentials on screen.
+        self.labels["network_psk"].set_visibility(False)
         self.labels["network_psk"].connect("activate", self.add_new_network, ssid)
         self.labels["network_psk"].connect("touch-event", self._screen.show_keyboard)
         self.labels["network_psk"].connect("button-press-event", self._screen.show_keyboard)
@@ -734,7 +762,7 @@ class Panel(ScreenPanel):
             f"{net['BSSID']}"
             "</small>"
         )
-        ssid = net["SSID"]
+        ssid = GLib.markup_escape_text(net["SSID"])
         if connected_bssid is not None and net["BSSID"] == connected_bssid:
             self.networks[net["BSSID"]]["name"].set_markup(
                 f"<big><b>{ssid} ({_('Connected')})</b></big>"
@@ -755,13 +783,16 @@ class Panel(ScreenPanel):
     async def update_wired_network_info(self):
         if self._destroyed:
             return
-        ip = await self.sdbus_nm.get_ip_for_interface(self.interface)
+        interface = self.interface
+        ip = await self.sdbus_nm.get_ip_for_interface(interface)
         if self._destroyed:
             return
-        await self._g(self._render_wired_network_info, self.interface, ip)
+        await self._g(self._render_wired_network_info, interface, ip)
 
     def _render_wired_network_info(self, interface, ip):
-        if self._destroyed:
+        # Skip if the user selected another interface while the lookup ran, so
+        # one interface's name is never shown with another's address.
+        if self._destroyed or interface != self.interface:
             return
         self.labels["networkinfo"].set_markup(
             "<b>"
@@ -805,8 +836,12 @@ class Panel(ScreenPanel):
             await self._g(self._gtk.Button_busy, self.reload_button, False)
 
     async def _async_reload(self):
-        await self._async_rescan_and_load()
-        self._finish_refresh()
+        try:
+            await self._async_rescan_and_load()
+        finally:
+            # Always release the refresh state, even if the reload raised;
+            # otherwise _refreshing stays True and polling never resumes.
+            self._finish_refresh()
 
     def deactivate(self):
         self._destroyed = True
@@ -827,10 +862,28 @@ class Panel(ScreenPanel):
         enable = switch.get_active()
         self.schedule(self._async_toggle_wifi(enable))
 
+    def _set_wifi_switch(self, enabled):
+        """Show the real radio state without re-triggering toggle_wifi()."""
+        if self._destroyed or self.wifi_toggle_switch.get_active() == enabled:
+            return
+        # toggle_wifi() ignores changes while the switch is insensitive.
+        self.wifi_toggle_switch.set_sensitive(False)
+        self.wifi_toggle_switch.set_active(enabled)
+        self.wifi_toggle_switch.set_sensitive(True)
+
     async def _async_toggle_wifi(self, enable):
         if self._destroyed:
             return
         await self.sdbus_nm.toggle_wifi(enable)
+        if self._destroyed:
+            return
+        # toggle_wifi() swallows errors (it only shows a popup), so read the
+        # real radio state back instead of assuming the write succeeded.
+        try:
+            enable = await self.sdbus_nm.is_wifi_enabled()
+        except Exception:
+            logging.exception("network panel: Failed to read wifi state after toggle")
+        await self._g(self._set_wifi_switch, enable)
         if self._destroyed:
             return
         if enable:

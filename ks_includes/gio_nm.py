@@ -67,6 +67,11 @@ SECURITY_LABELS = (
 )
 
 
+# NM_802_11_AP_FLAGS_PRIVACY: in the *general* AP flags only this bit means
+# "encrypted"; 0x2 and up are WPS, which must not be read as security flags.
+AP_FLAGS_PRIVACY = 0x1
+
+
 def get_encryption(flags: int) -> str:
     if not flags:
         return "Open"
@@ -130,6 +135,7 @@ class NetworkManagerClient:
         self.scan_after_ready = False
         self.scan_in_flight = False
         self.scan_state = "IDLE"
+        self.scan_token = 0
         self.scan_baseline = -1
         self.next_scan_at = 0.0
         self.pending = set()
@@ -147,13 +153,16 @@ class NetworkManagerClient:
 
     def start(self):
         self.active = True
+        if self.starting and self.client is None:
+            # Initialization is already in flight. Bumping the generation here
+            # would make its completion look stale, leaving `starting` stuck
+            # and no snapshot ever published.
+            return
         self.generation += 1
         if self.client is not None:
             self._track_client()
             self._track_objects()
             self._schedule_snapshot()
-            return
-        if self.starting:
             return
         self.starting = True
         self._call(
@@ -220,6 +229,7 @@ class NetworkManagerClient:
             "add_and_activate_connection_async",
             "activate_connection_async",
         )
+        scan_token = self.scan_token
         cancellable = Gio.Cancellable()
         self.pending.add(cancellable)
 
@@ -228,6 +238,10 @@ class NetworkManagerClient:
             if not self._is_current(generation) or (
                 connecting and connect_attempt != self.connect_attempt
             ):
+                return
+            if operation == "scan" and scan_token != self.scan_token:
+                # A reply from an earlier scan (e.g. one that already timed out)
+                # must not settle the scan that is in flight now.
                 return
             try:
                 value = self.client_finish(result) if factory else getattr(source, finish)(result)
@@ -501,6 +515,7 @@ class NetworkManagerClient:
         self.scan_requested = False
         self.scan_in_flight = True
         self.scan_state = "SCANNING"
+        self.scan_token += 1
         self.scan_baseline = device.get_last_scan()
         self.next_scan_at = self.clock() + self.SCAN_INTERVAL
         self._cancel_source("scan_timeout_source")
@@ -539,7 +554,10 @@ class NetworkManagerClient:
         if self.scan_in_flight and device == self._wireless_device():
             if device.get_last_scan() != self.scan_baseline:
                 self._scan_finished()
-        elif self.scan_requested and not self.scan_in_flight:
+        elif self.scan_requested and not self.scan_in_flight and device == self._wireless_device():
+            # Only the selected adapter's scan satisfies a queued request; a
+            # notification from another adapter must leave it (and its retry
+            # timer) alone.
             self.scan_requested = False
             self._cancel_source("scan_retry_source")
             self.scan_state = "IDLE"
@@ -576,6 +594,10 @@ class NetworkManagerClient:
         )
         interfaces = {device.interface for device in devices}
         if self.interface not in interfaces:
+            if self.connecting_ssid is not None:
+                # The adapter this connect was started on is gone. Drop it so
+                # its late completion can't activate the replacement adapter.
+                self._clear_connect()
             self.interface = self._default_interface(devices)
         if self.scan_after_ready:
             self.scan_after_ready = False
@@ -620,9 +642,18 @@ class NetworkManagerClient:
                 interface = device.get_iface()
                 if interface in {item.interface for item in devices}:
                     return interface
+        # Some chipsets expose an unmanaged WiFi-Direct p2p0 next to the real
+        # wlan0. Selecting it leaves the panel with no usable network list, so
+        # prefer a managed WiFi device and only fall back to an unmanaged one
+        # (so the "not managed" diagnostic still fires) if nothing else exists.
+        unmanaged = int(NM.DeviceState.UNMANAGED)
+        wifi = [item for item in devices if item.wireless]
         return next(
-            (item.interface for item in devices if item.wireless),
-            next((item.interface for item in devices), None),
+            (item.interface for item in wifi if item.state != unmanaged),
+            next(
+                (item.interface for item in wifi),
+                next((item.interface for item in devices), None),
+            ),
         )
 
     @staticmethod
@@ -661,7 +692,13 @@ class NetworkManagerClient:
             if not ssid:
                 continue
             frequency, channel = wifi_channel(ap.get_frequency())
-            security = get_encryption(ap.get_rsn_flags() or ap.get_wpa_flags() or ap.get_flags())
+            security_flags = ap.get_rsn_flags() or ap.get_wpa_flags()
+            if not security_flags and ap.get_flags() & AP_FLAGS_PRIVACY:
+                # No RSN/WPA info but the AP says it's private: that is WEP.
+                # (The other general flags are WPS bits, not security.)
+                security = "WEP"
+            else:
+                security = get_encryption(security_flags)
             network = AccessPoint(
                 ssid=ssid,
                 bssid=bssid,
@@ -875,7 +912,9 @@ class NetworkManagerClient:
             enterprise.set_property(NM.SETTING_802_1X_IDENTITY, identity)
             enterprise.set_property(NM.SETTING_802_1X_PASSWORD, psk)
             if phase2:
-                if eap_method == "ttls":
+                # phase2-auth is for plain inner methods; PAP/CHAP/MSCHAP inside
+                # TTLS are plain, so they must not go in phase2-autheap.
+                if eap_method == "ttls" and phase2 not in ("pap", "chap", "mschap"):
                     enterprise.set_property(NM.SETTING_802_1X_PHASE2_AUTHEAP, phase2)
                 else:
                     enterprise.set_property(NM.SETTING_802_1X_PHASE2_AUTH, phase2)

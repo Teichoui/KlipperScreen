@@ -43,7 +43,9 @@ def _run_loop(loop: asyncio.AbstractEventLoop, started: threading.Event) -> None
         if not loop.is_closed():
             loop.close()
         global _loop
-        _loop = None
+        # Only clear the module loop if it is still the one this worker owned.
+        if _loop is loop:
+            _loop = None
 
 
 def get_event_loop() -> asyncio.AbstractEventLoop:
@@ -58,21 +60,22 @@ def get_event_loop() -> asyncio.AbstractEventLoop:
 
         if _policy is None:
             _policy = GLibEventLoopPolicy()
-        _loop = _policy.new_event_loop()
-        _started = threading.Event()
-        _thread = threading.Thread(
+        # Keep the new loop private until its thread is running, so a second
+        # caller can never receive (and queue work on) a loop that then fails to
+        # start and gets closed.
+        loop = _policy.new_event_loop()
+        started = threading.Event()
+        thread = threading.Thread(
             target=_run_loop,
-            args=(_loop, _started),
+            args=(loop, started),
             name="ks-asyncio",
             daemon=True,
         )
-        _thread.start()
-        if not _started.wait(timeout=5.0):
-            _loop.close()
-            _loop = None
-            _started = None
-            _thread = None
+        thread.start()
+        if not started.wait(timeout=5.0):
+            loop.close()
             raise RuntimeError("asyncio background loop did not start")
+        _loop, _started, _thread = loop, started, thread
         return _loop
 
 
@@ -129,14 +132,20 @@ def schedule(coro, *, name: Optional[str] = None) -> concurrent.futures.Future:
         def _finish(task):
             if fut.done():
                 return
-            if task.cancelled():
-                fut.cancel()
-            elif task.exception() is not None:
-                fut.set_exception(task.exception())
-                task._exception_observed = True
-            else:
-                task._exception_observed = True
-                fut.set_result(task.result())
+            try:
+                if task.cancelled():
+                    fut.cancel()
+                elif task.exception() is not None:
+                    fut.set_exception(task.exception())
+                    task._exception_observed = True
+                else:
+                    task._exception_observed = True
+                    fut.set_result(task.result())
+            except concurrent.futures.InvalidStateError:
+                # The caller cancelled the Future between the done() check and
+                # the write. Leave the task's exception unobserved so
+                # _report_unhandled still logs it.
+                pass
 
         task.add_done_callback(_finish)
         task.add_done_callback(_report_unhandled)
@@ -211,6 +220,10 @@ def on_gtk_thread(fn, *args, **kwargs):
         return fut
 
     def run():
+        # Claim the Future first: if it was cancelled before this idle callback
+        # ran (e.g. panel teardown), skip fn and don't complete a dead Future.
+        if not fut.set_running_or_notify_cancel():
+            return False
         try:
             result = fn(*args, **kwargs)
         except Exception as exc:

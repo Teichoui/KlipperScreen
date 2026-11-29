@@ -146,7 +146,7 @@ class SdbusNm:
             unmanaged = (await self.wlan_device.state) == enums.DeviceState.UNMANAGED
             if unmanaged:
                 self.popup(
-                    f"{self.wlan_device.interface} is not managed by "
+                    f"{await self.wlan_device.interface} is not managed by "
                     "NetworkManager and cannot be controlled by this app"
                 )
                 return False
@@ -207,6 +207,7 @@ class SdbusNm:
     # -- device discovery --------------------------------------------------
 
     async def _resolve_wireless_device(self):
+        previous_path = self.wlan_device_path
         self.wlan_device = None
         self.wlan_device_path = None
         # Some WiFi chipsets expose a virtual p2p0 (WiFi-Direct) device next to
@@ -233,6 +234,7 @@ class SdbusNm:
         if self.wlan_device is None and fallback is not None:
             self.wlan_device, self.wlan_device_path = fallback
         self.wifi = self.wlan_device is not None
+        self._rebind_monitor(previous_path)
 
     async def _refresh_wlan_device_if_stale(self):
         """Re-resolve the cached wireless device if NM moved its path.
@@ -278,25 +280,31 @@ class SdbusNm:
         return devices
 
     async def get_primary_interface(self):
-        if await self.nm.primary_connection == "/":
-            if self.wlan_device is not None:
-                try:
-                    return await self.wlan_device.interface
-                except exceptions.NetworkManagerUnknownDeviceError:
-                    pass
-            async for interface in self._interface_names():
-                if interface != "lo":
-                    return interface
-            return None
-        active_conn = ActiveConnection(await self.nm.primary_connection)
-        devices = await active_conn.devices
-        if not devices:
-            return None
-        try:
-            device = NetworkDeviceGeneric(devices[0])
-            return await device.interface
-        except (IndexError, exceptions.NetworkManagerUnknownDeviceError):
-            return None
+        # Read the primary connection once: it can change between two reads.
+        primary = await self.nm.primary_connection
+        if primary != "/":
+            try:
+                devices = await ActiveConnection(primary).devices
+                if not devices:
+                    return None
+                return await NetworkDeviceGeneric(devices[0]).interface
+            except (
+                IndexError,
+                exceptions.NetworkManagerUnknownDeviceError,
+                # The active connection can vanish before its devices are read.
+                sdbus.DbusUnknownObjectError,
+            ):
+                # Same as having no primary connection: use the fallback below.
+                pass
+        if self.wlan_device is not None:
+            try:
+                return await self.wlan_device.interface
+            except exceptions.NetworkManagerUnknownDeviceError:
+                pass
+        async for interface in self._interface_names():
+            if interface != "lo":
+                return interface
+        return None
 
     async def _interface_names(self):
         for path in await self.nm.get_devices():
@@ -352,11 +360,11 @@ class SdbusNm:
                         return False
                 except exceptions.NetworkManagerUnknownDeviceError:
                     return False
+                old_path = self.wlan_device_path
                 self.wlan_device = wireless
                 self.wlan_device_path = device_path
                 self.wifi = True
-                if self.monitor_connection:
-                    self._start_monitor()
+                self._rebind_monitor(old_path)
         self._selected_interface = iface
         return True
 
@@ -471,6 +479,10 @@ class SdbusNm:
             except exceptions.NetworkManagerPermissionDeniedError:
                 self.popup("Insufficient privileges to scan")
                 return None
+            except exceptions.NetworkManagerUnknownDeviceError:
+                # Let the outer handler treat a vanished adapter as the normal
+                # case it is, instead of showing an "unexpected error" popup.
+                raise
             except Exception as e:
                 logging.exception("Scan request failed")
                 self.popup(f"Unexpected error: {e}")
@@ -660,10 +672,13 @@ class SdbusNm:
                 "s",
                 "infrastructure",
             ):
-                settings["connection"]["interface-name"] = (
-                    "s",
-                    await self._wifi_interface(),
-                )
+                interface = await self._wifi_interface()
+                if interface is None:
+                    # The adapter vanished; sdbus needs a str here, so report it
+                    # properly instead of failing with a type error.
+                    self.popup(_("Wi-Fi adapter is not available"))
+                    return None
+                settings["connection"]["interface-name"] = ("s", interface)
                 await con.update(settings)
 
             await self.nm.activate_connection(target_connection)
@@ -699,6 +714,19 @@ class SdbusNm:
         elif self._monitor_task is not None:
             self._monitor_task.cancel()
             self._monitor_task = None
+
+    def _rebind_monitor(self, old_path):
+        """Point the state monitor at the current wireless device.
+
+        The running monitor is bound to one device proxy. If the device changed
+        (the user picked another adapter, or NM re-created it), a monitor left
+        on the old one would never report failures on the new one.
+        """
+        if self.wlan_device_path != old_path and self._monitor_task is not None:
+            self._monitor_task.cancel()
+            self._monitor_task = None
+        if self.monitor_connection:
+            self._start_monitor()
 
     def _start_monitor(self):
         if self._destroyed:

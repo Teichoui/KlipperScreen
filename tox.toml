@@ -1,4 +1,4 @@
-requires = ["tox>=4.19"]
+requires = ["tox>=4.21.2"]
 env_list = [
     "py310",
     "py311",

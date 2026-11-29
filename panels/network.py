@@ -275,7 +275,14 @@ class Panel(ScreenPanel):
             self.network_list.reorder_child(self.network_rows[network.bssid], index)
         status = self.labels["network_list_status"]
         if not self.snapshot.networks:
-            self._set_empty_message(_("No network devices available"))
+            selected = self._selected_device()
+            if not self.snapshot.wireless_enabled:
+                self._set_empty_message(_("Wi-Fi is turned off"))
+            elif selected is not None:
+                # An adapter is present, there are just no access points yet.
+                self._set_empty_message(_("No networks found"))
+            else:
+                self._set_empty_message(_("No network devices available"))
         elif status.get_parent() is not None:
             self.network_list.remove(status)
         self.network_list.show_all()
@@ -289,11 +296,19 @@ class Panel(ScreenPanel):
 
     def _add_network_row(self, network):
         connect = self._gtk.Button("load", None, "color3", self.bts)
-        connect.connect("clicked", self.connect_network, network.ssid)
+        # Resolve the SSID when clicked: a BSSID can change SSID after the row
+        # was built, and the buttons must act on what the row shows now.
+        bssid = network.bssid
+        connect.connect(
+            "clicked", lambda w, b=bssid: self.connect_network(w, self.networks[b]["ssid"])
+        )
         connect.set_hexpand(False)
         connect.set_halign(Gtk.Align.END)
         delete = self._gtk.Button("delete", None, "color3", self.bts)
-        delete.connect("clicked", self.remove_confirm_dialog, network.ssid, network.bssid)
+        delete.connect(
+            "clicked",
+            lambda w, b=bssid: self.remove_confirm_dialog(w, self.networks[b]["ssid"], b),
+        )
         delete.set_no_show_all(True)
         delete.set_hexpand(False)
         delete.set_halign(Gtk.Align.END)
@@ -336,6 +351,7 @@ class Panel(ScreenPanel):
 
     def _update_network_row(self, network):
         widgets = self.networks[network.bssid]
+        widgets["ssid"] = network.ssid
         ssid = GLib.markup_escape_text(network.ssid)
         if network.connected:
             ssid += " (" + _("Connected") + ")"
@@ -401,7 +417,9 @@ class Panel(ScreenPanel):
 
     def confirm_removal(self, dialog, response_id, ssid):
         self._gtk.remove_dialog(dialog)
-        if response_id == Gtk.ResponseType.CANCEL:
+        # A dismissed dialog (window close) is a cancel too: return before
+        # setting the pending state, which nothing would clear.
+        if response_id in (Gtk.ResponseType.CANCEL, Gtk.ResponseType.DELETE_EVENT):
             return
         self._set_operation_pending(True)
         if response_id == Gtk.ResponseType.OK:

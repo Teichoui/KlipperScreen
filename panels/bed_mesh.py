@@ -331,24 +331,67 @@ class Panel(ScreenPanel):
             widget, "printer.gcode.script", {"script": KlippyGcodes.bed_mesh_load(profile)}
         )
 
+    def _confirm_gcode(self, markup, script, on_accept=None):
+        """Ask for confirmation, then run `script` (and `on_accept`) on Accept.
+
+        screen._confirm_send_action renders its text as a Jinja template, which
+        would evaluate template syntax inside a profile name, and it cannot tell
+        us whether the user accepted. This dialog shows the text literally and
+        only acts after Accept.
+        """
+        buttons = [
+            {"name": _("Accept"), "response": Gtk.ResponseType.OK, "style": "dialog-info"},
+            {"name": _("Cancel"), "response": Gtk.ResponseType.CANCEL, "style": "dialog-error"},
+        ]
+        label = Gtk.Label(
+            hexpand=True,
+            vexpand=True,
+            halign=Gtk.Align.CENTER,
+            valign=Gtk.Align.CENTER,
+            wrap=True,
+            wrap_mode=Pango.WrapMode.WORD_CHAR,
+        )
+        label.set_markup(markup)
+        self._gtk.Dialog(
+            "KlipperScreen", buttons, label, self._confirm_gcode_response, script, on_accept
+        )
+
+    def _confirm_gcode_response(self, dialog, response_id, script, on_accept):
+        self._gtk.remove_dialog(dialog)
+        if response_id != Gtk.ResponseType.OK:
+            return
+        self._screen._send_action(None, "printer.gcode.script", {"script": script})
+        if on_accept is not None:
+            on_accept()
+
     def send_save_mesh(self, widget, profile):
-        self._screen._confirm_send_action(
-            widget,
+        if self.active_mesh is None:
+            # Nothing loaded to copy from (e.g. after Clear).
+            self._screen.show_popup_message(_("No active mesh to save"), 2)
+            return
+        self._confirm_gcode(
             _("Overwrite %(target)s mesh profile with %(source)s?")
             % {
                 "target": f"<b>{GLib.markup_escape_text(profile)}</b>",
                 "source": f"<b>{GLib.markup_escape_text(self.active_mesh)}</b>",
             },
-            "printer.gcode.script",
-            {"script": KlippyGcodes.bed_mesh_save(profile)},
+            KlippyGcodes.bed_mesh_save(profile),
         )
 
     def send_remove_mesh(self, widget, profile):
-        self._screen._confirm_send_action(
-            widget,
+        script = KlippyGcodes.bed_mesh_remove(profile)
+        if profile == self.active_mesh:
+            # BED_MESH_PROFILE REMOVE only deletes the stored profile; the mesh
+            # stays loaded. Clear it too so the panel (which shows no active
+            # mesh once the profile is gone) matches the firmware.
+            script += "\nBED_MESH_CLEAR"
+
+        def removed():
+            self.pending_removals.add(profile)
+            self.remove_profile(profile)
+
+        self._confirm_gcode(
             _("Delete mesh profile?") + "\n\n" + GLib.markup_escape_text(profile),
-            "printer.gcode.script",
-            {"script": KlippyGcodes.bed_mesh_remove(profile)},
+            script,
+            removed,
         )
-        self.pending_removals.add(profile)
-        self.remove_profile(profile)

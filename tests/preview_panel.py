@@ -606,7 +606,7 @@ def main():
     try:
         if args.sweep:
             pnames = args.panel if args.panel else discover_panels()
-            sys.exit(run_sweep(pnames, RESOLUTIONS, FONT_SIZES))
+            sys.exit(run_sweep(pnames, RESOLUTIONS, FONT_SIZES, theme=args.theme))
         open_panel(
             args.panel[0] if args.panel else "temperature",
             args.width,

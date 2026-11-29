@@ -12,8 +12,11 @@ import pytest
 def _display_available():
     """True if a Wayland socket or an X display is reachable."""
     wayland = os.environ.get("WAYLAND_DISPLAY")
-    if wayland and os.path.exists(f"/run/user/{os.getuid()}/{wayland}"):
-        return True
+    if wayland:
+        # A relative socket name lives in XDG_RUNTIME_DIR; an absolute one is used as is.
+        runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+        if os.path.exists(os.path.join(runtime_dir, wayland)):
+            return True
     return bool(os.environ.get("DISPLAY"))
 
 

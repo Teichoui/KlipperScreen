@@ -410,7 +410,8 @@ class AsyncTests(unittest.TestCase):
     def test_invalid_psk_does_not_add_profile(self):
         self.start()
         self.assertFalse(self.manager.connect("Network-8", psk="short"))
-        self.assertNotIn("add", self.client.calls)
+        # No profile submission of any kind (the backend records "add-and-activate").
+        self.assertEqual(self.client.calls, [])
         self.assertEqual(self.results[-1].error, "psk_invalid")
 
     def test_wifi_uses_async_property_write(self):

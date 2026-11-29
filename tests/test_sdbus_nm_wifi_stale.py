@@ -89,6 +89,9 @@ def make_manager(device_paths):
     obj.wlan_device_path = None
     obj.wifi = False
     obj.popup = lambda *args, **kwargs: None
+    obj.monitor_connection = False
+    obj._monitor_task = None
+    obj._destroyed = False
     return obj
 
 
@@ -146,6 +149,33 @@ class RefreshIfStaleTests(unittest.TestCase):
 
         # Not stale: the cached proxy must be left untouched (no re-resolution).
         self.assertIs(obj.wlan_device, live)
+
+
+class PrimaryInterfaceTests(unittest.TestCase):
+    def test_primary_connection_vanishing_falls_back_to_wifi_device(self):
+        async def primary():
+            return "/org/freedesktop/NetworkManager/ActiveConnection/1"
+
+        async def iface():
+            return "wlan0"
+
+        class Vanished:
+            def __init__(self, path):
+                pass
+
+            @property
+            def devices(self):
+                async def _get():
+                    raise sdbus.DbusUnknownObjectError("gone")
+
+                return _get()
+
+        obj = make_manager([])
+        obj.nm.primary_connection = primary()
+        obj.wlan_device = SimpleNamespace(interface=iface())
+        with mock.patch.object(sdbus_nm, "ActiveConnection", Vanished):
+            result = asyncio.run(obj.get_primary_interface())
+        self.assertEqual(result, "wlan0")
 
 
 class PreferManagedWifiTests(unittest.TestCase):
