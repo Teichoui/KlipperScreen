@@ -597,7 +597,10 @@ class NetworkManagerClient:
             if self.connecting_ssid is not None:
                 # The adapter this connect was started on is gone. Drop it so
                 # its late completion can't activate the replacement adapter.
+                # Report the failure too, or the panel's pending state (and its
+                # disabled controls) would never be released.
                 self._clear_connect()
+                self._report(OperationResult("connect", False, _("Wi-Fi adapter is not available")))
             self.interface = self._default_interface(devices)
         if self.scan_after_ready:
             self.scan_after_ready = False
