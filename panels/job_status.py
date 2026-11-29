@@ -11,6 +11,7 @@ from time import time
 
 from gi.repository import GLib, Gtk, Pango
 
+from ks_includes.functions import pad_number
 from ks_includes.KlippyGtk import find_widget
 from ks_includes.screen_panel import ScreenPanel
 
@@ -83,22 +84,22 @@ class Panel(ScreenPanel):
         for item in data:
             self.labels[item] = Gtk.Label(label="-", hexpand=True, vexpand=True)
 
-        self.labels["left"] = Gtk.Label(_("Left:"))
-        self.labels["elapsed"] = Gtk.Label(_("Elapsed:"))
-        self.labels["total"] = Gtk.Label(_("Total:"))
-        self.labels["slicer"] = Gtk.Label(_("Slicer:"))
-        self.labels["file_tlbl"] = Gtk.Label(_("File:"))
-        self.labels["fila_tlbl"] = Gtk.Label(_("Filament:"))
-        self.labels["speed_lbl"] = Gtk.Label(_("Speed:"))
-        self.labels["accel_lbl"] = Gtk.Label(_("Acceleration:"))
-        self.labels["flow"] = Gtk.Label(_("Flow:"))
-        self.labels["zoffset_lbl"] = Gtk.Label(_("Z offset:"))
-        self.labels["fila_used_lbl"] = Gtk.Label(_("Filament used:"))
-        self.labels["fila_total_lbl"] = Gtk.Label(_("Filament total:"))
-        self.labels["pa_lbl"] = Gtk.Label(_("Pressure Advance:"))
-        self.labels["flowrate_lbl"] = Gtk.Label(_("Flowrate:"))
-        self.labels["height_lbl"] = Gtk.Label(_("Height:"))
-        self.labels["layer_lbl"] = Gtk.Label(_("Layer:"))
+        self.labels["left"] = Gtk.Label(label=_("Left:"))
+        self.labels["elapsed"] = Gtk.Label(label=_("Elapsed:"))
+        self.labels["total"] = Gtk.Label(label=_("Total:"))
+        self.labels["slicer"] = Gtk.Label(label=_("Slicer:"))
+        self.labels["file_tlbl"] = Gtk.Label(label=_("File:"))
+        self.labels["fila_tlbl"] = Gtk.Label(label=_("Filament:"))
+        self.labels["speed_lbl"] = Gtk.Label(label=_("Speed:"))
+        self.labels["accel_lbl"] = Gtk.Label(label=_("Acceleration:"))
+        self.labels["flow"] = Gtk.Label(label=_("Flow:"))
+        self.labels["zoffset_lbl"] = Gtk.Label(label=_("Z offset:"))
+        self.labels["fila_used_lbl"] = Gtk.Label(label=_("Filament used:"))
+        self.labels["fila_total_lbl"] = Gtk.Label(label=_("Filament total:"))
+        self.labels["pa_lbl"] = Gtk.Label(label=_("Pressure Advance:"))
+        self.labels["flowrate_lbl"] = Gtk.Label(label=_("Flowrate:"))
+        self.labels["height_lbl"] = Gtk.Label(label=_("Height:"))
+        self.labels["layer_lbl"] = Gtk.Label(label=_("Layer:"))
 
         for fan in self._printer.get_fans():
             # fan_types = ["controller_fan", "fan_generic", "heater_fan"]
@@ -607,11 +608,11 @@ class Panel(ScreenPanel):
                 )
             if "extrude_factor" in data["gcode_move"]:
                 self.extrusion = round(float(data["gcode_move"]["extrude_factor"]) * 100)
-                self.labels["extrude_factor"].set_label(f"{self.extrusion:3}%")
+                self.labels["extrude_factor"].set_label(f"{pad_number(self.extrusion, 3)}%")
             if "speed_factor" in data["gcode_move"]:
                 self.speed = round(float(data["gcode_move"]["speed_factor"]) * 100)
                 self.speed_factor = float(data["gcode_move"]["speed_factor"])
-                self.labels["speed_factor"].set_label(f"{self.speed:3}%")
+                self.labels["speed_factor"].set_label(f"{pad_number(self.speed, 3)}%")
             if "speed" in data["gcode_move"]:
                 self.req_speed = round(float(data["gcode_move"]["speed"]) / 60 * self.speed_factor)
                 mms_unit = (
@@ -620,7 +621,8 @@ class Panel(ScreenPanel):
                     else ""
                 )
                 self.labels["req_speed"].set_label(
-                    f"{self.speed}% {self.vel:3.0f}/{self.req_speed:3.0f} {mms_unit}"
+                    f"{pad_number(self.speed, 3)}% "
+                    f"{pad_number(self.vel, 3)}/{pad_number(self.req_speed, 3)} {mms_unit}"
                 )
                 self.buttons["speed"].set_label(self.labels["req_speed"].get_label())
             if "homing_origin" in data["gcode_move"]:
@@ -653,7 +655,8 @@ class Panel(ScreenPanel):
                     else ""
                 )
                 self.labels["req_speed"].set_label(
-                    f"{self.speed}% {self.vel:3.0f}/{self.req_speed:3.0f} {mms_unit}"
+                    f"{pad_number(self.speed, 3)}% "
+                    f"{pad_number(self.vel, 3)}/{pad_number(self.req_speed, 3)} {mms_unit}"
                 )
                 self.buttons["speed"].set_label(self.labels["req_speed"].get_label())
             if "live_extruder_velocity" in data["motion_report"]:
@@ -662,7 +665,7 @@ class Panel(ScreenPanel):
                 )
         fan_label = ""
         for fan in self.fans:
-            self.fans[fan]["speed"] = f"{self._printer.get_fan_speed(fan) * 100:3.0f}%"
+            self.fans[fan]["speed"] = f"{pad_number(self._printer.get_fan_speed(fan) * 100, 3)}%"
             fan_label += f" {self.fans[fan]['name']}{self.fans[fan]['speed']}"
         if fan_label:
             self.buttons["fan"].set_label(fan_label[:12])
@@ -707,7 +710,9 @@ class Panel(ScreenPanel):
         self.flowrate = median(self.flowstore)
         self.flowstore = []
         self.labels["flowrate"].set_label(f"{self.flowrate:.1f} {self.mms3}")
-        self.buttons["extrusion"].set_label(f"{self.extrusion:3}% {self.flowrate:5.1f} {self.mms3}")
+        self.buttons["extrusion"].set_label(
+            f"{pad_number(self.extrusion, 3)}% {pad_number(self.flowrate, 5, 1)} {self.mms3}"
+        )
         return True
 
     def update_time_left(self):

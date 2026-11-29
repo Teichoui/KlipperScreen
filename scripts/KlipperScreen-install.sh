@@ -7,6 +7,10 @@ KSENV="${KLIPPERSCREEN_VENV:-${HOME}/.KlipperScreen-env}"
 XSERVER="xinit xinput x11-xserver-utils xserver-xorg-input-evdev xserver-xorg-input-libinput xserver-xorg-legacy xserver-xorg-video-fbdev"
 CAGE="cage seatd"
 WESTON="weston seatd"
+
+# Older Moonraker update managers extract literal PKGLIST assignments.
+PKGLIST="gir1.2-nm-1.0"
+
 PYGOBJECT="libgirepository1.0-dev gcc libcairo2-dev pkg-config python3-dev gir1.2-gtk-3.0"
 MISC="librsvg2-common libopenjp2-7 libdbus-glib-1-dev autoconf python3-venv"
 OPTIONAL="fonts-nanum fonts-ipafont libmpv-dev"
@@ -168,6 +172,9 @@ install_packages()
     else
         echo_error "Installation of PyGobject dependencies failed ($PYGOBJECT)"
         exit 1
+    fi
+    if ! sudo apt install -y $PKGLIST; then
+        echo_error "WARNING: libnm bindings could not be installed. The async sdbus fallback remains available."
     fi
     if sudo apt install -y $MISC; then
         echo_ok "Installed Misc packages"
@@ -371,6 +378,16 @@ start_KlipperScreen()
 
 install_network_manager()
 {
+    if command -v nmcli >/dev/null 2>&1; then
+        if systemctl is-active NetworkManager >/dev/null 2>&1; then
+            echo_ok "NetworkManager is installed and in use"
+        else
+            echo_error "NetworkManager is installed but not active"
+            echo_error "The network panel may not work"
+        fi
+        return
+    fi
+
     if [ -z "$NETWORK" ]; then
         echo "Press enter for default (Yes)"
         read -r -e -p "Install NetworkManager for the network panel [Y/n]" NETWORK

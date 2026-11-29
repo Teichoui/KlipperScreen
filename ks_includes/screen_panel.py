@@ -6,7 +6,9 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk, Pango
 
+from ks_includes.functions import pad_number
 from ks_includes.KlippyGtk import find_widget
+from ks_includes.widgets.combo import ComboBoxPlus
 
 
 class ScreenPanel:
@@ -137,7 +139,7 @@ class ScreenPanel:
         tree_iter = combo.get_active_iter()
         if tree_iter is not None:
             model = combo.get_model()
-            value = model[tree_iter][1]
+            value = model[tree_iter][0]
             logging.debug(f"[{section}] {option} changed to {value}")
             self._config.set(section, option, value)
             self._config.save_user_config_options()
@@ -166,15 +168,15 @@ class ScreenPanel:
         if seconds is None or seconds < 1:
             return "-"
         days = seconds // 86400
-        d_unit = ngettext("day", "days", days)
+        d_unit = ngettext("day", "days", int(days))
         seconds %= 86400
         hours = seconds // 3600
-        h_unit = ngettext("hour", "hours", hours)
+        h_unit = ngettext("hour", "hours", int(hours))
         seconds %= 3600
         minutes = seconds // 60
-        m_unit = ngettext("minute", "minutes", minutes)
+        m_unit = ngettext("minute", "minutes", int(minutes))
         seconds %= 60
-        s_unit = ngettext("second", "seconds", seconds)
+        s_unit = ngettext("second", "seconds", int(seconds))
         return (
             f"{f'{days:2.0f}{spc}{d_unit}{spc}' if days > 0 else ''}"
             f"{f'{hours:2.0f}{spc}{h_unit}{spc}' if hours > 0 else ''}"
@@ -239,15 +241,16 @@ class ScreenPanel:
         return name
 
     def update_temp(self, dev, temp, target, power, lines=1, digits=1):
-        new_label_text = f"{temp or 0:.{digits}f}"
+        temp_width = 3 + (digits + 1 if digits else 0)
+        new_label_text = pad_number(temp or 0, temp_width, digits)
         if self._printer.device_has_target(dev) and target:
-            new_label_text += f"/{target:.0f}"
+            new_label_text += f"/{pad_number(target, 3)}"
         if dev not in self.devices:
             new_label_text += "°"
 
         show_power = self._show_heater_power and power
         if show_power:
-            new_label_text += f" {power * 100:3.0f}%"
+            new_label_text += f" {pad_number(power * 100, 3)}%"
 
         if dev in self.labels:
             # Job_Status
@@ -309,7 +312,7 @@ class ScreenPanel:
             row_box.add(switch)
             setting = {opt_name: switch}
         elif option["type"] == "dropdown":
-            dropdown = Gtk.ComboBoxText()
+            dropdown = ComboBoxPlus()
             for i, opt in enumerate(option["options"]):
                 dropdown.append(opt["value"], opt["name"])
                 if opt["value"] == self._config.get_config()[option["section"]].get(
